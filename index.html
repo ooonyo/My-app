@@ -1,0 +1,1310 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8"/>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no"/>
+  <meta name="apple-mobile-web-app-capable" content="yes"/>
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"/>
+  <title>Sales Dashboard</title>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.2.0/umd/react.production.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.2.0/umd/react-dom.production.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.23.2/babel.min.js"></script>
+  <style>
+    *{margin:0;padding:0;box-sizing:border-box;}
+    body{background:#0c0e14;color:#e8eaf0;font-family:'Noto Sans JP','Hiragino Sans',sans-serif;}
+    input[type=number]::-webkit-inner-spin-button,
+    input[type=number]::-webkit-outer-spin-button{-webkit-appearance:none;margin:0;}
+    input,select,textarea{-webkit-appearance:none;appearance:none;}
+    select option{background:#1a1e2a;color:#e8eaf0;}
+    ::-webkit-scrollbar{width:4px;height:4px;}
+    ::-webkit-scrollbar-track{background:#0c0e14;}
+    ::-webkit-scrollbar-thumb{background:#252a3a;border-radius:2px;}
+  </style>
+</head>
+<body>
+  <div id="root"></div>
+  <script type="text/babel">
+    const { useState, useEffect, useCallback } = React;
+
+/* ══════════════════════════════════════
+   定数・初期値
+══════════════════════════════════════ */
+const DEFAULT_SETTINGS = {
+  mdrtTarget:           8698400,
+  shachoNafycTarget:    5000000,
+  shachoPersonTarget:   48,
+  currentMonthFycTarget:400000,
+};
+
+const CONTINUATION_RATES = ["98%以上","94%以上","90%以上","85%以上","80%以上","75%以上","75%未満"];
+const SALES_INDEXES      = ["50%未満","50%以上","75%以上","90%以上","110%以上","125%以上","150%以上","200%以上"];
+const BONUS_RATE_TABLE   = [
+  [10,20,30,40,50,60,70,80],
+  [7.5,15,25,35,43.75,52.5,61.25,70],
+  [0,7.5,15,30,37.5,45,52.5,60],
+  [0,6.25,12.5,25,31.25,37.5,43.75,50],
+  [0,5,10,20,25,30,35,40],
+  [0,2.5,5,10,12.5,15,17.5,20],
+  [0,0,0,0,0,0,0,0],
+];
+const LONG_TERM_COEFS = [
+  {label:"1.10（最高）",value:1.10},{label:"1.00",value:1.00},
+  {label:"0.85",value:0.85},{label:"0.80",value:0.80},
+  {label:"0.75",value:0.75},{label:"0.60",value:0.60},{label:"0.50",value:0.50},
+];
+
+const QUARTER_CONFIG = [
+  {key:"jan2026",label:"1月PPB", months:["10月","11月","12月"],note:"前年10〜12月 PPB用FYC"},
+  {key:"apr2026",label:"4月PPB", months:["1月","2月","3月"],  note:"1〜3月 PPB用FYC"},
+  {key:"jul2026",label:"7月PPB", months:["4月","5月","6月"],  note:"4〜6月 PPB用FYC"},
+  {key:"oct2026",label:"10月PPB",months:["7月","8月","9月"],  note:"7〜9月 PPB用FYC"},
+];
+
+const mkQ = () => ({fyc:[0,0,0],contRow:0,salesCol:6,ltCoef:0,confirmed:false,confirmedAmount:null});
+const INIT_PPB      = {jan2026:mkQ(),apr2026:mkQ(),jul2026:mkQ(),oct2026:mkQ()};
+const INIT_MDRT_FYC = [183785,902663,706245,0,0,0,0,0,0,0,0,0];
+
+const PRODUCTS        = ["変額","ドル特疾","ドル介護","RI","一時払","その他"];
+const PAYMENT_METHODS = ["月払","半年払","年払","一時払"];
+
+/* ══════════════════════════════════════
+   ユーティリティ
+══════════════════════════════════════ */
+const fmt  = n  => Math.round(n).toLocaleString("ja-JP");
+const pct  = (a,b) => b > 0 ? Math.round((a/b)*100) : 0;
+const qRate    = q  => (BONUS_RATE_TABLE[q.contRow][q.salesCol]/100) * LONG_TERM_COEFS[q.ltCoef].value;
+const qPred    = q  => Math.round(q.fyc.reduce((a,b)=>a+b,0) * qRate(q));
+const qResolve = q  => q.confirmed ? q.confirmedAmount : qPred(q);
+const fycCalc  = (nafyc, payment) => {
+  if (!nafyc) return 0;
+  if (payment==="月払")   return nafyc / 12;
+  if (payment==="半年払") return nafyc / 2;
+  if (payment==="年払")   return nafyc;
+  if (payment==="一時払") return nafyc * 0.016;
+  return nafyc;
+};
+
+/* ══════════════════════════════════════
+   スタイル
+══════════════════════════════════════ */
+const C = {
+  bg:"#0c0e14", surface:"#13161f", sf2:"#1a1e2a",
+  bdr:"#252a3a", bdr2:"#2e3448",
+  gold:"#c9a84c", goldD:"#c9a84c44",
+  blue:"#4a8fff", blueD:"#4a8fff33",
+  green:"#3ecf8e",greenD:"#3ecf8e33",
+  red:"#f06292",  redD:"#f0629233",
+  amber:"#ffb74d",
+  tx:"#e8eaf0", txM:"#6b7694", txD:"#9ba3c0",
+};
+const card = (x={}) => ({
+  background:`linear-gradient(145deg,${C.surface} 0%,${C.bg} 100%)`,
+  border:`1px solid ${C.bdr}`, borderRadius:16, padding:"18px 16px", ...x,
+});
+const inp = {
+  width:"100%",padding:"9px 12px",background:C.sf2,
+  border:`1px solid ${C.bdr2}`,borderRadius:10,color:C.tx,
+  fontSize:14,boxSizing:"border-box",outline:"none",fontFamily:"inherit",
+};
+const sel = {...inp, cursor:"pointer"};
+
+/* ══════════════════════════════════════
+   共通UI
+══════════════════════════════════════ */
+function Bar({value,max,color=C.gold,h=8}){
+  const r = Math.min(value/(max||1),1);
+  return(
+    <div style={{background:C.sf2,borderRadius:99,height:h,overflow:"hidden"}}>
+      <div style={{width:`${r*100}%`,height:"100%",
+        background:`linear-gradient(90deg,${color}88,${color})`,
+        borderRadius:99,transition:"width .7s ease",boxShadow:`0 0 8px ${color}44`}}/>
+    </div>
+  );
+}
+function Ring({value,max,size=110,color=C.gold,label,sub}){
+  const r=40,ci=2*Math.PI*r,ratio=Math.min(value/(max||1),1);
+  return(
+    <div style={{display:"flex",flexDirection:"column",alignItems:"center",gap:4}}>
+      <svg width={size} height={size} viewBox="0 0 100 100">
+        <circle cx="50" cy="50" r={r} fill="none" stroke={C.sf2} strokeWidth="9"/>
+        <circle cx="50" cy="50" r={r} fill="none" stroke={color} strokeWidth="9"
+          strokeDasharray={`${ci*ratio} ${ci}`} strokeLinecap="round"
+          transform="rotate(-90 50 50)"
+          style={{transition:"stroke-dasharray .8s ease",filter:`drop-shadow(0 0 4px ${color}88)`}}/>
+        <text x="50" y="44" textAnchor="middle" fill={C.tx} fontSize="13" fontWeight="700">
+          {Math.round(ratio*100)}%</text>
+        <text x="50" y="58" textAnchor="middle" fill={C.txM} fontSize="8">{label}</text>
+      </svg>
+      {sub&&<span style={{fontSize:10,color:C.txM,textAlign:"center"}}>{sub}</span>}
+    </div>
+  );
+}
+function SLabel({icon,text,sub}){
+  return(
+    <div style={{marginBottom:14}}>
+      <div style={{display:"flex",alignItems:"center",gap:8}}>
+        <span style={{color:C.gold,fontSize:14}}>{icon}</span>
+        <span style={{color:C.tx,fontSize:16,fontWeight:700,letterSpacing:.5}}>{text}</span>
+      </div>
+      {sub&&<div style={{color:C.txM,fontSize:11,paddingLeft:22,marginTop:2}}>{sub}</div>}
+    </div>
+  );
+}
+function Pill({label,active,color=C.gold,onClick}){
+  return(
+    <button onClick={onClick} style={{
+      padding:"4px 12px",borderRadius:20,fontSize:11,fontWeight:700,cursor:"pointer",
+      background:active?color+"22":C.sf2,color:active?color:C.txM,
+      border:`1px solid ${active?color+"55":C.bdr}`,whiteSpace:"nowrap",
+    }}>{label}</button>
+  );
+}
+
+/* ══════════════════════════════════════
+   QuarterCard（PPB）
+══════════════════════════════════════ */
+function QuarterCard({config,data,onChange}){
+  const [open,setOpen] = useState(false);
+  const total  = data.fyc.reduce((a,b)=>a+b,0);
+  const rate   = qRate(data);
+  const pred   = qPred(data);
+  const accent = data.confirmed ? C.green : C.gold;
+  const disp   = data.confirmed ? data.confirmedAmount : pred;
+
+  return(
+    <div style={{...card(),border:`1px solid ${data.confirmed?C.green+"55":open?C.gold+"55":C.bdr}`}}>
+      <div onClick={()=>setOpen(v=>!v)}
+        style={{display:"flex",justifyContent:"space-between",alignItems:"center",cursor:"pointer"}}>
+        <div>
+          <div style={{color:accent,fontSize:15,fontWeight:800}}>{config.label}</div>
+          <div style={{color:C.txM,fontSize:11}}>{config.note}</div>
+        </div>
+        <div style={{display:"flex",alignItems:"center",gap:10}}>
+          <div style={{textAlign:"right"}}>
+            <div style={{color:accent,fontSize:18,fontWeight:900,fontFamily:"'Courier New',monospace"}}>
+              ¥{fmt(disp)}</div>
+            <div style={{color:C.txM,fontSize:10}}>{(rate*100).toFixed(2)}%</div>
+          </div>
+          <span style={{color:C.txM,fontSize:12}}>{open?"▲":"▼"}</span>
+        </div>
+      </div>
+
+      {open&&(
+        <div style={{marginTop:14,display:"flex",flexDirection:"column",gap:12}}>
+          {data.confirmed ? (
+            <>
+              <div style={{background:C.sf2,borderRadius:12,padding:"12px"}}>
+                <div style={{color:C.txD,fontSize:11,marginBottom:8,fontWeight:700}}>📋 PPB専用FYC内訳</div>
+                {data.fyc.map((v,i)=>(
+                  <div key={i} style={{display:"flex",justifyContent:"space-between",
+                    padding:"5px 0",borderBottom:`1px solid ${C.bdr}`}}>
+                    <span style={{color:C.txM,fontSize:13}}>{config.months[i]}</span>
+                    <span style={{color:C.tx,fontSize:13,fontFamily:"'Courier New',monospace"}}>¥{fmt(v)}</span>
+                  </div>
+                ))}
+                <div style={{display:"flex",justifyContent:"space-between",paddingTop:8,marginTop:4}}>
+                  <span style={{color:C.txD,fontSize:13,fontWeight:700}}>3ヶ月合計</span>
+                  <span style={{color:C.green,fontSize:14,fontWeight:700,fontFamily:"'Courier New',monospace"}}>¥{fmt(total)}</span>
+                </div>
+              </div>
+              <div style={{background:C.greenD,borderRadius:12,padding:"12px",border:`1px solid ${C.green}44`}}>
+                <div style={{display:"flex",justifyContent:"space-between",marginBottom:8}}>
+                  <span style={{color:C.txM,fontSize:12}}>ボーナスレート</span>
+                  <span style={{color:C.green,fontSize:13,fontWeight:700}}>
+                    {BONUS_RATE_TABLE[data.contRow][data.salesCol].toFixed(2)}% × {LONG_TERM_COEFS[data.ltCoef].value.toFixed(2)} = {(rate*100).toFixed(2)}%
+                  </span>
+                </div>
+                <div style={{display:"flex",justifyContent:"space-between"}}>
+                  <span style={{color:C.txM,fontSize:12}}>確定PPB額</span>
+                  <span style={{color:C.green,fontSize:20,fontWeight:900,fontFamily:"'Courier New',monospace"}}>¥{fmt(data.confirmedAmount)}</span>
+                </div>
+              </div>
+              <button onClick={()=>onChange({...data,confirmed:false,confirmedAmount:null})}
+                style={{width:"100%",padding:"10px",borderRadius:10,cursor:"pointer",
+                  background:C.sf2,border:`1px solid ${C.bdr2}`,
+                  color:C.txM,fontWeight:700,fontSize:13}}>
+                ✏ 修正する
+              </button>
+            </>
+          ):(
+            <>
+              <div style={{background:C.sf2,borderRadius:12,padding:"12px"}}>
+                <div style={{color:C.txD,fontSize:11,marginBottom:8,fontWeight:700}}>📥 PPB専用FYC（3ヶ月分）</div>
+                {data.fyc.map((v,i)=>(
+                  <div key={i} style={{display:"flex",alignItems:"center",gap:8,marginBottom:8}}>
+                    <label style={{color:C.txM,fontSize:13,width:36,flexShrink:0}}>{config.months[i]}</label>
+                    <input type="number" value={v||""} placeholder="0"
+                      onChange={e=>{const a=[...data.fyc];a[i]=+e.target.value||0;onChange({...data,fyc:a});}}
+                      style={{...inp,textAlign:"right",fontFamily:"'Courier New',monospace"}}/>
+                    <span style={{color:C.txM,fontSize:11,flexShrink:0}}>円</span>
+                  </div>
+                ))}
+                <div style={{display:"flex",justifyContent:"space-between",borderTop:`1px solid ${C.bdr}`,paddingTop:8,marginTop:4}}>
+                  <span style={{color:C.txD,fontSize:13}}>3ヶ月合計</span>
+                  <span style={{color:C.gold,fontSize:14,fontWeight:700,fontFamily:"'Courier New',monospace"}}>¥{fmt(total)}</span>
+                </div>
+              </div>
+
+              <div style={{background:C.sf2,borderRadius:12,padding:"12px"}}>
+                <div style={{color:C.txD,fontSize:11,marginBottom:8,fontWeight:700}}>⚙ ボーナスレート設定</div>
+                <div style={{display:"flex",flexDirection:"column",gap:8}}>
+                  {[
+                    {label:"24ヶ月継続率",field:"contRow",opts:CONTINUATION_RATES},
+                    {label:"販売指標（全社平均比）",field:"salesCol",opts:SALES_INDEXES},
+                  ].map(({label,field,opts})=>(
+                    <div key={field}>
+                      <label style={{color:C.txM,fontSize:11,display:"block",marginBottom:4}}>{label}</label>
+                      <select value={data[field]}
+                        onChange={e=>onChange({...data,[field]:+e.target.value})} style={sel}>
+                        {opts.map((o,i)=><option key={i} value={i}>{o}</option>)}
+                      </select>
+                    </div>
+                  ))}
+                  <div>
+                    <label style={{color:C.txM,fontSize:11,display:"block",marginBottom:4}}>長期継続率係数</label>
+                    <select value={data.ltCoef}
+                      onChange={e=>onChange({...data,ltCoef:+e.target.value})} style={sel}>
+                      {LONG_TERM_COEFS.map((c,i)=><option key={i} value={i}>{c.label}</option>)}
+                    </select>
+                  </div>
+                  <div style={{background:C.goldD,borderRadius:10,padding:"10px 14px",
+                    border:`1px solid ${C.gold}44`,display:"flex",justifyContent:"space-between",alignItems:"center"}}>
+                    <span style={{color:C.txD,fontSize:12}}>
+                      {BONUS_RATE_TABLE[data.contRow][data.salesCol].toFixed(2)}% × {LONG_TERM_COEFS[data.ltCoef].value.toFixed(2)} =
+                    </span>
+                    <span style={{color:C.gold,fontSize:20,fontWeight:900,fontFamily:"'Courier New',monospace"}}>
+                      {(rate*100).toFixed(2)}%
+                    </span>
+                  </div>
+                </div>
+              </div>
+
+              <div style={{background:`linear-gradient(135deg,${C.gold}18,${C.gold}08)`,
+                border:`1px solid ${C.gold}55`,borderRadius:12,padding:"14px",textAlign:"center"}}>
+                <div style={{color:C.txM,fontSize:11,marginBottom:4}}>{config.label}予測額</div>
+                <div style={{color:C.gold,fontSize:32,fontWeight:900,fontFamily:"'Courier New',monospace"}}>¥{fmt(pred)}</div>
+                <div style={{color:C.txM,fontSize:11,marginTop:4,marginBottom:14}}>
+                  ¥{fmt(total)} × {(rate*100).toFixed(2)}%
+                </div>
+                <button onClick={()=>onChange({...data,confirmed:true,confirmedAmount:pred})}
+                  style={{width:"100%",padding:"11px",borderRadius:10,cursor:"pointer",
+                    background:`linear-gradient(135deg,${C.green},#2a9e6a)`,
+                    color:"#fff",fontWeight:800,fontSize:14,border:"none",
+                    boxShadow:`0 4px 14px ${C.green}44`}}>
+                  確定
+                </button>
+              </div>
+            </>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/* ══════════════════════════════════════
+   FYCCard（MDRTタブ内）
+══════════════════════════════════════ */
+function FYCCard({mdrtFyc,onUpdate,MT}){
+  const [editing,setEditing] = useState(false);
+  const [draft,setDraft]     = useState(mdrtFyc);
+  const months = ["1月","2月","3月","4月","5月","6月","7月","8月","9月","10月","11月","12月"];
+
+  // 締め日15日：16日以降は翌月扱い
+  const today    = new Date();
+  const cur      = today.getDate() >= 16
+    ? (today.getMonth() + 1) % 12
+    : today.getMonth();
+  const total  = mdrtFyc.reduce((a,b)=>a+b,0);
+  const maxV   = Math.max(...mdrtFyc,1);
+
+  const startEdit = () => { setDraft([...mdrtFyc]); setEditing(true); };
+  const confirm   = () => { onUpdate(draft); setEditing(false); };
+  const cancel    = () => { setEditing(false); };
+
+  return(
+    <div style={{...card(), border:`1px solid ${editing?C.blue+"55":C.bdr}`}}>
+      {/* ヘッダー */}
+      <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:14}}>
+        <SLabel icon="A" text="FYC（1〜12月）" sub="MDRT算入分"/>
+        <div style={{display:"flex",alignItems:"center",gap:8}}>
+          <span style={{color:C.blue,fontSize:16,fontWeight:800,fontFamily:"'Courier New',monospace"}}>
+            ¥{fmt(total)}</span>
+          {!editing&&(
+            <button onClick={startEdit} style={{padding:"4px 12px",borderRadius:8,cursor:"pointer",
+              fontSize:12,fontWeight:700,background:C.blueD,border:`1px solid ${C.blue}44`,color:C.blue}}>
+              ✏ 編集</button>
+          )}
+        </div>
+      </div>
+
+      {editing ? (
+        /* ── 編集モード ── */
+        <>
+          <div style={{display:"flex",flexDirection:"column",gap:8,marginBottom:12}}>
+            {months.map((m,i)=>(
+              <div key={i} style={{display:"flex",alignItems:"center",gap:8}}>
+                <label style={{color:i===cur?C.gold:C.txM,fontSize:13,width:36,
+                  flexShrink:0,fontWeight:i===cur?700:400}}>{m}</label>
+                <input type="number" value={draft[i]||""} placeholder="0"
+                  onChange={e=>{const a=[...draft];a[i]=+e.target.value||0;setDraft(a);}}
+                  style={{...inp,textAlign:"right",fontFamily:"'Courier New',monospace"}}/>
+                <span style={{color:C.txM,fontSize:11,flexShrink:0}}>円</span>
+              </div>
+            ))}
+          </div>
+          <div style={{display:"flex",justifyContent:"space-between",
+            borderTop:`1px solid ${C.bdr}`,paddingTop:8,marginBottom:12}}>
+            <span style={{color:C.txD,fontSize:13}}>入力合計</span>
+            <span style={{color:C.blue,fontSize:14,fontWeight:700,fontFamily:"'Courier New',monospace"}}>
+              ¥{fmt(draft.reduce((a,b)=>a+b,0))}</span>
+          </div>
+          <div style={{display:"flex",gap:8}}>
+            <button onClick={confirm} style={{flex:1,padding:"11px",borderRadius:10,cursor:"pointer",
+              background:`linear-gradient(135deg,${C.green},#2a9e6a)`,
+              color:"#fff",fontWeight:800,fontSize:14,border:"none",
+              boxShadow:`0 4px 14px ${C.green}44`}}>確定</button>
+            <button onClick={cancel} style={{flex:1,padding:"11px",borderRadius:10,cursor:"pointer",
+              background:C.sf2,border:`1px solid ${C.bdr}`,color:C.txM,fontWeight:700,fontSize:14}}>
+              キャンセル</button>
+          </div>
+        </>
+      ) : (
+        /* ── 表示モード ── */
+        <>
+          {months.map((m,i)=>{
+            const v=mdrtFyc[i]||0;
+            const isCur=i===cur;
+            return(
+              <div key={i} style={{display:"flex",justifyContent:"space-between",alignItems:"center",
+                padding:"5px 0",borderBottom:`1px solid ${C.bdr}`}}>
+                <span style={{color:isCur?C.gold:C.txM,fontSize:12,width:36,
+                  fontWeight:isCur?700:400}}>{m}</span>
+                <div style={{flex:1,margin:"0 10px"}}>
+                  <div style={{background:C.sf2,borderRadius:99,height:4,overflow:"hidden"}}>
+                    <div style={{width:`${pct(v,maxV)}%`,height:"100%",
+                      background:isCur?C.green:i<3?C.gold:C.blue,borderRadius:99}}/>
+                  </div>
+                </div>
+                <span style={{color:v>0?(isCur?C.green:i<3?C.gold:C.tx):C.txM,
+                  fontSize:12,fontFamily:"'Courier New',monospace",width:90,textAlign:"right"}}>
+                  {v>0?`¥${fmt(v)}`:"-"}</span>
+              </div>
+            );
+          })}
+          <div style={{display:"flex",justifyContent:"space-between",paddingTop:8,marginTop:4}}>
+            <span style={{color:C.txD,fontSize:13,fontWeight:700}}>合計</span>
+            <span style={{color:C.blue,fontSize:14,fontWeight:800,fontFamily:"'Courier New',monospace"}}>¥{fmt(total)}</span>
+          </div>
+          <div style={{marginTop:8}}><Bar value={total} max={MT} color={C.blue} h={6}/></div>
+        </>
+      )}
+    </div>
+  );
+}
+
+
+function PPBTab({ppbData,onUpdate}){
+  const amts  = QUARTER_CONFIG.map(c=>qResolve(ppbData[c.key]));
+  const total = amts.reduce((a,b)=>a+b,0);
+  const qCols = [C.green,C.gold,C.amber,C.blue];
+
+  return(
+    <div style={{display:"flex",flexDirection:"column",gap:14}}>
+      <div style={{...card({border:`1px solid ${C.gold}44`})}}>
+        <SLabel icon="◎" text="2026年 PPB年間合計"/>
+        <div style={{display:"flex",justifyContent:"space-between",marginBottom:10}}>
+          {QUARTER_CONFIG.map((c,i)=>(
+            <div key={c.key} style={{textAlign:"center",flex:1}}>
+              <div style={{color:C.txM,fontSize:9,marginBottom:3}}>{c.label}</div>
+              <div style={{color:ppbData[c.key].confirmed?C.green:qCols[i],fontSize:12,fontWeight:800,
+                fontFamily:"'Courier New',monospace"}}>¥{fmt(amts[i])}</div>
+            </div>
+          ))}
+        </div>
+        <Bar value={total} max={8698400} h={6}/>
+        <div style={{marginTop:10,textAlign:"center",padding:"10px",
+          background:C.goldD,borderRadius:10,border:`1px solid ${C.gold}44`}}>
+          <div style={{color:C.txM,fontSize:11}}>PPB年間合計（MDRT算入分）</div>
+          <div style={{color:C.gold,fontSize:28,fontWeight:900,fontFamily:"'Courier New',monospace"}}>¥{fmt(total)}</div>
+        </div>
+      </div>
+      {QUARTER_CONFIG.map(cfg=>(
+        <QuarterCard key={cfg.key} config={cfg}
+          data={ppbData[cfg.key]}
+          onChange={val=>onUpdate({...ppbData,[cfg.key]:val})}/>
+      ))}
+    </div>
+  );
+}
+
+/* ══════════════════════════════════════
+   MDRTタブ
+══════════════════════════════════════ */
+function MDRTTab({mdrtFyc,ppbData,extraBonuses,onUpdateExtra,onUpdateFyc,settings}){
+  const [showForm,setShowForm] = useState(false);
+  const [nb,setNb]             = useState({label:"",amount:""});
+  const MT = settings.mdrtTarget;
+
+  const fyc   = mdrtFyc.reduce((a,b)=>a+b,0);
+  const ppb   = QUARTER_CONFIG.map(c=>qResolve(ppbData[c.key])).reduce((a,b)=>a+b,0);
+  const extra = extraBonuses.reduce((a,b)=>a+b.amount,0);
+  const grand = fyc+ppb+extra;
+
+  const addBonus = ()=>{
+    if(!nb.label||!nb.amount) return;
+    onUpdateExtra([...extraBonuses,{id:Date.now(),label:nb.label,amount:+nb.amount}]);
+    setNb({label:"",amount:""}); setShowForm(false);
+  };
+
+  return(
+    <div style={{display:"flex",flexDirection:"column",gap:14}}>
+      <div style={{...card({border:`1px solid ${C.gold}44`})}}>
+        <div style={{textAlign:"center",marginBottom:16}}>
+          <div style={{color:C.txM,fontSize:11,letterSpacing:2,marginBottom:4}}>MDRT 2027 達成率</div>
+          <div style={{color:C.gold,fontSize:44,fontWeight:900,fontFamily:"'Courier New',monospace"}}>
+            {pct(grand,MT)}<span style={{fontSize:20}}>%</span></div>
+          <div style={{color:C.txM,fontSize:12}}>¥{fmt(grand)} / ¥{fmt(MT)}</div>
+        </div>
+        <Bar value={grand} max={MT} h={12}/>
+        <div style={{marginTop:12,textAlign:"center",padding:"10px",
+          background:C.redD,borderRadius:10,border:`1px solid ${C.red}44`}}>
+          <span style={{color:C.txM,fontSize:12}}>残り </span>
+          <span style={{color:C.red,fontSize:22,fontWeight:800,fontFamily:"'Courier New',monospace"}}>
+            ¥{fmt(Math.max(0,MT-grand))}</span>
+        </div>
+      </div>
+
+      {/* A｜FYC内訳（編集機能付き） */}
+      <FYCCard mdrtFyc={mdrtFyc} onUpdate={onUpdateFyc} MT={MT}/>
+
+      {/* B｜PPB内訳 */}
+      <div style={card()}>
+        <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:14}}>
+          <SLabel icon="B" text="PPB（年4回）" sub="PPBタブの確定/予測額が自動反映"/>
+          <span style={{color:C.gold,fontSize:16,fontWeight:800,fontFamily:"'Courier New',monospace"}}>
+            ¥{fmt(ppb)}</span>
+        </div>
+        {QUARTER_CONFIG.map(c=>{
+          const amt=qResolve(ppbData[c.key]);
+          const conf=ppbData[c.key].confirmed;
+          return(
+            <div key={c.key} style={{display:"flex",justifyContent:"space-between",alignItems:"center",
+              padding:"7px 0",borderBottom:`1px solid ${C.bdr}`}}>
+              <span style={{color:conf?C.green:C.txM,fontSize:13,fontWeight:700}}>{c.label}</span>
+              <div style={{display:"flex",alignItems:"center",gap:8}}>
+                <span style={{
+                  background:conf?C.greenD:C.goldD,
+                  color:conf?C.green:C.gold,
+                  fontSize:9,padding:"2px 7px",borderRadius:20,fontWeight:700,
+                }}>{conf?"確定":"予測"}</span>
+                <span style={{color:conf?C.green:C.txD,fontSize:13,fontWeight:700,
+                  fontFamily:"'Courier New',monospace"}}>¥{fmt(amt)}</span>
+              </div>
+            </div>
+          );
+        })}
+        <div style={{display:"flex",justifyContent:"space-between",paddingTop:8,marginTop:4}}>
+          <span style={{color:C.txD,fontSize:13,fontWeight:700}}>合計</span>
+          <span style={{color:C.gold,fontSize:14,fontWeight:800,fontFamily:"'Courier New',monospace"}}>¥{fmt(ppb)}</span>
+        </div>
+        <Bar value={ppb} max={MT} color={C.gold} h={6}/>
+      </div>
+
+      <div style={card()}>
+        <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:12}}>
+          <SLabel icon="＋" text="別ボーナス（C）"/>
+          <button onClick={()=>setShowForm(v=>!v)} style={{padding:"5px 12px",borderRadius:8,
+            fontSize:12,cursor:"pointer",fontWeight:700,
+            background:C.goldD,border:`1px solid ${C.gold}44`,color:C.gold}}>追加</button>
+        </div>
+        {showForm&&(
+          <div style={{display:"flex",flexDirection:"column",gap:8,marginBottom:12,
+            padding:"12px",background:C.sf2,borderRadius:10}}>
+            <input placeholder="ボーナス名" value={nb.label}
+              onChange={e=>setNb({...nb,label:e.target.value})} style={inp}/>
+            <input type="number" placeholder="金額（円）" value={nb.amount}
+              onChange={e=>setNb({...nb,amount:e.target.value})} style={inp}/>
+            <div style={{display:"flex",gap:8}}>
+              <button onClick={addBonus} style={{flex:1,padding:8,borderRadius:8,cursor:"pointer",
+                background:C.greenD,border:`1px solid ${C.green}44`,color:C.green,fontWeight:700}}>保存</button>
+              <button onClick={()=>setShowForm(false)} style={{flex:1,padding:8,borderRadius:8,cursor:"pointer",
+                background:C.sf2,border:`1px solid ${C.bdr}`,color:C.txM}}>キャンセル</button>
+            </div>
+          </div>
+        )}
+        {extraBonuses.length===0&&<div style={{color:C.txM,fontSize:12,textAlign:"center",padding:"10px 0"}}>まだ登録なし</div>}
+        {extraBonuses.map(b=>(
+          <div key={b.id} style={{display:"flex",justifyContent:"space-between",
+            padding:"7px 0",borderBottom:`1px solid ${C.bdr}`}}>
+            <span style={{color:C.txD,fontSize:13}}>{b.label}</span>
+            <div style={{display:"flex",gap:10,alignItems:"center"}}>
+              <span style={{color:C.green,fontSize:13,fontFamily:"'Courier New',monospace"}}>¥{fmt(b.amount)}</span>
+              <button onClick={()=>onUpdateExtra(extraBonuses.filter(x=>x.id!==b.id))}
+                style={{color:C.red,background:"none",border:"none",cursor:"pointer",fontSize:12}}>✕</button>
+            </div>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+/* ══════════════════════════════════════
+   社長杯タブ
+══════════════════════════════════════ */
+const PAY_METHODS = ["月払","半年払","年払","一括"];
+const SHACHO_PRODUCTS = ["変額","ドル特疾","ドル介護","RI","一時払","定期","終身","医療","その他"];
+
+const blankContract = () => ({
+  id: Date.now() + Math.random(),
+  product:"変額", ap:0, ac:0,
+});
+
+function ShachoTab({shachoContracts, onUpdate, settings}){
+  const NT  = settings.shachoNafycTarget;
+  const PT  = settings.shachoPersonTarget;
+
+  // 集計
+  const totalAC      = shachoContracts.reduce((a,h)=>a+h.contracts.reduce((b,c)=>b+c.ac,0),0);
+  const totalPersons = shachoContracts.length;
+
+  const [detailId, setDetailId] = useState(null); // 開いてる契約者ID
+  const [showAdd,  setShowAdd]  = useState(false);
+  const [newName,  setNewName]  = useState("");
+  const [newDate,  setNewDate]  = useState(new Date().toISOString().slice(0,10));
+
+  // 新規契約者追加
+  const addHolder = () => {
+    if (!newName.trim()) return;
+    onUpdate([...shachoContracts, {
+      id: Date.now(), date: newDate, name: newName.trim(),
+      contracts: [blankContract()],
+    }]);
+    setNewName(""); setShowAdd(false);
+  };
+
+  // 契約者削除
+  const deleteHolder = id => {
+    onUpdate(shachoContracts.filter(h=>h.id!==id));
+    if (detailId===id) setDetailId(null);
+  };
+
+  // 契約内訳の更新
+  const updateContracts = (holderId, newContracts) => {
+    onUpdate(shachoContracts.map(h=>h.id===holderId?{...h,contracts:newContracts}:h));
+  };
+
+  // 詳細画面
+  if (detailId !== null) {
+    const holder = shachoContracts.find(h=>h.id===detailId);
+    if (!holder) { setDetailId(null); return null; }
+    const holderAP = holder.contracts.reduce((a,c)=>a+c.ap,0);
+    const holderAC = holder.contracts.reduce((a,c)=>a+c.ac,0);
+
+    return(
+      <div style={{display:"flex",flexDirection:"column",gap:12}}>
+        {/* 戻るボタン */}
+        <button onClick={()=>setDetailId(null)} style={{
+          display:"flex",alignItems:"center",gap:6,padding:"8px 0",
+          background:"none",border:"none",cursor:"pointer",
+          color:C.gold,fontSize:14,fontWeight:700,
+        }}>← 一覧に戻る</button>
+
+        {/* 契約者ヘッダー */}
+        <div style={{...card({border:`1px solid ${C.gold}44`})}}>
+          <div style={{color:C.txM,fontSize:10,marginBottom:4}}>{holder.date}</div>
+          <div style={{color:C.tx,fontSize:20,fontWeight:900,marginBottom:12}}>{holder.name}</div>
+          <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:8}}>
+            {[{label:"AP合計",v:holderAP,c:C.blue},{label:"AC合計",v:holderAC,c:C.green}].map(({label,v,c})=>(
+              <div key={label} style={{background:C.sf2,borderRadius:10,padding:"8px",textAlign:"center"}}>
+                <div style={{color:C.txM,fontSize:9,marginBottom:3}}>{label}</div>
+                <div style={{color:c,fontSize:12,fontWeight:800,fontFamily:"'Courier New',monospace"}}>¥{fmt(v)}</div>
+              </div>
+            ))}
+          </div>
+        </div>
+
+        {/* 契約内訳リスト */}
+        {holder.contracts.map((ct,i)=>(
+          <ContractRow key={ct.id} ct={ct} index={i}
+            onChange={newCt=>updateContracts(holder.id, holder.contracts.map(c=>c.id===ct.id?newCt:c))}
+            onDelete={()=>updateContracts(holder.id, holder.contracts.filter(c=>c.id!==ct.id))}/>
+        ))}
+
+        {/* 契約追加 */}
+        <button onClick={()=>updateContracts(holder.id,[...holder.contracts,blankContract()])}
+          style={{padding:"11px",borderRadius:12,cursor:"pointer",fontWeight:700,fontSize:13,
+            background:C.goldD,border:`1px solid ${C.gold}44`,color:C.gold}}>
+          ＋ 契約を追加
+        </button>
+      </div>
+    );
+  }
+
+  // 一覧画面
+  return(
+    <div style={{display:"flex",flexDirection:"column",gap:12}}>
+
+      {/* 進捗リング */}
+      <div style={{...card({border:`1px solid ${C.gold}44`})}}>
+        <SLabel icon="🏆" text="社長杯 2026-2027" sub="2026/3/16 〜 2027/3/15"/>
+        <div style={{display:"flex",justifyContent:"space-around",marginBottom:14}}>
+          <Ring value={totalAC} max={NT} label="NAFYC(AC)" color={C.gold}
+            sub={`¥${fmt(totalAC)} / ${Math.round(NT/10000)}万`}/>
+          <Ring value={totalPersons} max={PT} label="被保険者" color={C.blue}
+            sub={`${totalPersons} / ${PT}名`}/>
+        </div>
+        {[
+          {label:"NAFYC (AC合計)",val:totalAC,target:NT,color:C.gold,fv:v=>`¥${fmt(v)}`},
+          {label:"被保険者数",val:totalPersons,target:PT,color:C.blue,fv:v=>`${v}名`},
+        ].map(({label,val,target,color,fv})=>(
+          <div key={label} style={{marginBottom:10}}>
+            <div style={{display:"flex",justifyContent:"space-between",marginBottom:4}}>
+              <span style={{color:C.txD,fontSize:12}}>{label}</span>
+              <span style={{color,fontSize:12,fontFamily:"'Courier New',monospace"}}>{fv(val)} / {fv(target)}</span>
+            </div>
+            <Bar value={val} max={target} color={color}/>
+            <div style={{color:C.txM,fontSize:10,marginTop:2,textAlign:"right"}}>残り {fv(Math.max(0,target-val))}</div>
+          </div>
+        ))}
+      </div>
+
+      {/* 新規追加 */}
+      {showAdd ? (
+        <div style={{...card({border:`1px solid ${C.gold}44`})}}>
+          <div style={{color:C.gold,fontWeight:700,marginBottom:12}}>＋ 新規契約者</div>
+          <div style={{display:"flex",flexDirection:"column",gap:8}}>
+            <div>
+              <label style={{color:C.txM,fontSize:11,display:"block",marginBottom:4}}>契約日</label>
+              <input type="date" value={newDate} onChange={e=>setNewDate(e.target.value)}
+                style={{...inp,colorScheme:"dark"}}/>
+            </div>
+            <div>
+              <label style={{color:C.txM,fontSize:11,display:"block",marginBottom:4}}>契約者名*</label>
+              <input placeholder="山田 太郎" value={newName}
+                onChange={e=>setNewName(e.target.value)} style={inp}/>
+            </div>
+            <div style={{display:"flex",gap:8}}>
+              <button onClick={addHolder} style={{flex:1,padding:10,borderRadius:10,cursor:"pointer",
+                background:C.greenD,border:`1px solid ${C.green}44`,color:C.green,fontWeight:700}}>追加</button>
+              <button onClick={()=>setShowAdd(false)} style={{flex:1,padding:10,borderRadius:10,cursor:"pointer",
+                background:C.sf2,border:`1px solid ${C.bdr}`,color:C.txM}}>キャンセル</button>
+            </div>
+          </div>
+        </div>
+      ) : (
+        <button onClick={()=>setShowAdd(true)} style={{
+          padding:12,borderRadius:12,fontWeight:800,fontSize:14,cursor:"pointer",
+          background:`linear-gradient(135deg,${C.gold},#a07830)`,
+          color:"#000",border:"none",boxShadow:`0 4px 16px ${C.gold}40`,
+        }}>＋ 新規契約者を追加</button>
+      )}
+
+      {/* 契約者一覧 */}
+      {shachoContracts.length===0&&(
+        <div style={{textAlign:"center",color:C.txM,padding:30}}>まだ登録なし</div>
+      )}
+      {shachoContracts.map((h,idx)=>{
+        const hAP = h.contracts.reduce((a,c)=>a+c.ap,0);
+        const hAC = h.contracts.reduce((a,c)=>a+c.ac,0);
+        const cnt = h.contracts.length;
+        return(
+          <div key={h.id} style={card({padding:"12px 14px"})}>
+            <div style={{display:"flex",justifyContent:"space-between",alignItems:"flex-start"}}>
+              <button onClick={()=>setDetailId(h.id)} style={{
+                flex:1,textAlign:"left",background:"none",border:"none",cursor:"pointer",padding:0,
+              }}>
+                <div style={{color:C.txM,fontSize:10,marginBottom:2}}>{h.date}</div>
+                <div style={{display:"flex",alignItems:"center",gap:8,marginBottom:6}}>
+                  <span style={{color:C.txM,fontSize:12}}>{idx+1}.</span>
+                  <span style={{color:C.tx,fontSize:15,fontWeight:700}}>{h.name}</span>
+                  <span style={{background:C.goldD,color:C.gold,borderRadius:6,
+                    padding:"1px 8px",fontSize:11,fontWeight:700}}>{cnt}件</span>
+                </div>
+                <div style={{display:"flex",gap:12}}>
+                  {[{l:"AP",v:hAP,c:C.blue},{l:"AC",v:hAC,c:C.green}].map(({l,v,c})=>(
+                    <div key={l} style={{fontSize:11}}>
+                      <span style={{color:C.txM}}>{l} </span>
+                      <span style={{color:c,fontFamily:"'Courier New',monospace",fontWeight:700}}>
+                        ¥{fmt(v)}</span>
+                    </div>
+                  ))}
+                </div>
+              </button>
+              <button onClick={()=>deleteHolder(h.id)}
+                style={{padding:"4px 10px",borderRadius:7,fontSize:11,cursor:"pointer",
+                  background:C.redD,border:`1px solid ${C.red}44`,color:C.red,marginLeft:8}}>
+                削除</button>
+            </div>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+function ContractRow({ct, index, onChange, onDelete}){
+  const [open, setOpen] = useState(index===0);
+  const fields = [
+    {key:"ap", label:"AP", unit:"円"},
+    {key:"ac", label:"AC", unit:"円"},
+  ];
+  return(
+    <div style={{...card(),border:`1px solid ${C.bdr2}`}}>
+      <div onClick={()=>setOpen(v=>!v)}
+        style={{display:"flex",justifyContent:"space-between",alignItems:"center",cursor:"pointer"}}>
+        <div style={{display:"flex",alignItems:"center",gap:8}}>
+          <span style={{color:C.txM,fontSize:12}}>契約 {index+1}</span>
+          <span style={{color:C.gold,fontSize:13,fontWeight:700}}>{ct.product}</span>
+        </div>
+        <div style={{display:"flex",alignItems:"center",gap:10}}>
+          <span style={{color:C.green,fontSize:13,fontFamily:"'Courier New',monospace",fontWeight:700}}>
+            AC ¥{fmt(ct.ac)}</span>
+          <span style={{color:C.txM,fontSize:12}}>{open?"▲":"▼"}</span>
+        </div>
+      </div>
+      {open&&(
+        <div style={{marginTop:12,display:"flex",flexDirection:"column",gap:8}}>
+          {/* 商品名 */}
+          <div>
+            <label style={{color:C.txM,fontSize:11,display:"block",marginBottom:4}}>商品名</label>
+            <select value={ct.product} onChange={e=>onChange({...ct,product:e.target.value})} style={sel}>
+              {SHACHO_PRODUCTS.map(p=><option key={p}>{p}</option>)}
+            </select>
+          </div>
+          {/* 数値フィールド */}
+          {fields.map(({key,label,unit,type,placeholder})=>(
+            <div key={key} style={{display:"flex",justifyContent:"space-between",alignItems:"center"}}>
+              <label style={{color:C.txM,fontSize:12,width:60,flexShrink:0}}>{label}</label>
+              <div style={{display:"flex",alignItems:"center",gap:6,flex:1}}>
+                <input type={type||"number"} value={ct[key]||""} placeholder={placeholder||"0"}
+                  onChange={e=>onChange({...ct,[key]:type==="text"?e.target.value:(+e.target.value||0)})}
+                  style={{...inp,textAlign:type==="text"?"left":"right",
+                    fontFamily:type==="text"?"inherit":"'Courier New',monospace"}}/>
+                {unit&&<span style={{color:C.txM,fontSize:11,flexShrink:0}}>{unit}</span>}
+              </div>
+            </div>
+          ))}
+          {/* 削除 */}
+          <button onClick={onDelete} style={{padding:"8px",borderRadius:8,cursor:"pointer",
+            background:C.redD,border:`1px solid ${C.red}44`,color:C.red,fontWeight:700,fontSize:12}}>
+            この契約を削除
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/* ══════════════════════════════════════
+   プロセスタブ
+══════════════════════════════════════ */
+function ProcessTab({process,onUpdate}){
+  const {oi,ff,pc,contracts}=process;
+  const funnel=[
+    {label:"OI（初回面談）",value:oi,color:C.blue},
+    {label:"FF（ファクトファインディング）",value:ff,color:C.amber},
+    {label:"PC（プレゼン・クロージング）",value:pc,color:C.gold},
+    {label:"成約",value:contracts,color:C.green},
+  ];
+  return(
+    <div style={{display:"flex",flexDirection:"column",gap:14}}>
+      <div style={card()}>
+        <SLabel icon="▷" text="セールスファネル" sub={`${new Date().getMonth()+1}月`}/>
+        {funnel.map((item,i)=>(
+          <div key={i} style={{marginBottom:8}}>
+            <div style={{display:"flex",justifyContent:"space-between",marginBottom:4}}>
+              <span style={{color:item.color,fontSize:12,fontWeight:700}}>{item.label}</span>
+              <span style={{color:C.tx,fontSize:16,fontWeight:800,fontFamily:"'Courier New',monospace"}}>{item.value}件</span>
+            </div>
+            <div style={{background:C.sf2,borderRadius:99,height:10,overflow:"hidden"}}>
+              <div style={{width:`${pct(item.value,oi||1)}%`,height:"100%",
+                background:`linear-gradient(90deg,${item.color}55,${item.color})`,
+                borderRadius:99,minWidth:item.value>0?4:0}}/>
+            </div>
+            {i<funnel.length-1&&(
+              <div style={{textAlign:"center",color:C.txM,fontSize:10,margin:"2px 0"}}>
+                ↓ {pct(funnel[i+1].value,item.value||1)}%
+              </div>
+            )}
+          </div>
+        ))}
+      </div>
+      <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:10}}>
+        {[
+          {label:"OI→FF 移行率",a:ff,b:oi},{label:"FF→PC 移行率",a:pc,b:ff},
+          {label:"PC→成約率",a:contracts,b:pc},{label:"最終成約率",a:contracts,b:oi},
+        ].map(({label,a,b})=>(
+          <div key={label} style={{...card({padding:"12px",textAlign:"center"})}}>
+            <div style={{color:C.txM,fontSize:9,marginBottom:6,lineHeight:1.4}}>{label}</div>
+            <div style={{color:C.gold,fontSize:28,fontWeight:900,fontFamily:"'Courier New',monospace"}}>
+              {pct(a,b)}<span style={{fontSize:14}}>%</span></div>
+            <div style={{color:C.txM,fontSize:10,marginTop:2}}>{a}/{b}件</div>
+          </div>
+        ))}
+      </div>
+      <div style={card()}>
+        <SLabel icon="✏" text="プロセス実績入力" sub="今月分"/>
+        {[{field:"oi",label:"OI件数"},{field:"ff",label:"FF件数"},
+          {field:"pc",label:"PC件数"},{field:"contracts",label:"成約件数"}].map(({field,label})=>(
+          <div key={field} style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:8}}>
+            <label style={{color:C.txM,fontSize:12,flex:1}}>{label}</label>
+            <input type="number" value={process[field]||""}
+              onChange={e=>onUpdate({...process,[field]:+e.target.value||0})}
+              style={{...inp,width:80,textAlign:"right"}}/>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+/* ══════════════════════════════════════
+   見込み客タブ
+══════════════════════════════════════ */
+function ProspectTab({prospects,onUpdate}){
+  const [stageFilter,setStageFilter]     = useState("全員");
+  const [horizonFilter,setHorizonFilter] = useState("全員");
+  const [editId,setEditId]   = useState(null);
+  const [showForm,setShowForm] = useState(false);
+  const blank = {name:"",stage:"見込み",product:"変額",payment:"月払",nafyc:"",memo:"",horizon:"中期"};
+  const [form,setForm] = useState(blank);
+
+  const filtered = prospects
+    .filter(p => stageFilter==="全員"  || p.stage===stageFilter)
+    .filter(p => horizonFilter==="全員" || p.horizon===horizonFilter);
+
+  const totalFYC    = prospects.reduce((a,p)=>a+fycCalc(+p.nafyc||0,p.payment),0);
+  const activeCount = prospects.filter(p=>p.stage!=="見込み").length;
+
+  const sc = {見込み:"#a78bfa", OI:C.blue, FF:C.amber, PC:C.gold};
+  const hc = {短期:C.red, 中期:C.amber, 長期:C.green};
+
+  const save=()=>{
+    if(!form.name.trim()) return;
+    if(editId){ onUpdate(prospects.map(p=>p.id===editId?{...p,...form}:p)); setEditId(null); }
+    else      { onUpdate([...prospects,{...form,id:Date.now()}]); setShowForm(false); }
+    setForm(blank);
+  };
+
+  return(
+    <div style={{display:"flex",flexDirection:"column",gap:12}}>
+      {/* サマリー */}
+      <div style={{display:"grid",gridTemplateColumns:"1fr 1fr 1fr",gap:8}}>
+        <div style={{...card({padding:"12px"})}}>
+          <div style={{color:C.txM,fontSize:10,marginBottom:4}}>商談中</div>
+          <div style={{color:C.gold,fontSize:20,fontWeight:800}}>{activeCount}名</div>
+        </div>
+        <div style={{...card({padding:"12px"})}}>
+          <div style={{color:C.txM,fontSize:10,marginBottom:4}}>見込み候補</div>
+          <div style={{color:"#a78bfa",fontSize:20,fontWeight:800}}>{prospects.filter(p=>p.stage==="見込み").length}名</div>
+        </div>
+        <div style={{...card({padding:"12px"})}}>
+          <div style={{color:C.txM,fontSize:10,marginBottom:4}}>見込みFYC</div>
+          <div style={{color:C.green,fontSize:12,fontWeight:800,fontFamily:"'Courier New',monospace"}}>¥{fmt(totalFYC)}</div>
+        </div>
+      </div>
+
+      {/* ステージフィルター */}
+      <div style={{display:"flex",gap:6,flexWrap:"wrap"}}>
+        {["全員","見込み","OI","FF","PC"].map(s=>(
+          <Pill key={s}
+            label={`${s} ${s==="全員"?prospects.length:prospects.filter(p=>p.stage===s).length}`}
+            active={stageFilter===s} color={s==="全員"?C.gold:sc[s]}
+            onClick={()=>setStageFilter(s)}/>
+        ))}
+      </div>
+
+      {/* 期間フィルター */}
+      <div style={{display:"flex",gap:6}}>
+        {["全員","短期","中期","長期"].map(h=>(
+          <button key={h} onClick={()=>setHorizonFilter(h)} style={{
+            flex:1,padding:"7px 0",borderRadius:10,fontSize:12,fontWeight:700,cursor:"pointer",
+            background:horizonFilter===h?(h==="全員"?C.gold:hc[h])+"33":C.sf2,
+            color:horizonFilter===h?(h==="全員"?C.gold:hc[h]):C.txM,
+            border:`1px solid ${horizonFilter===h?(h==="全員"?C.gold:hc[h])+"55":C.bdr}`,
+            transition:"all .15s",
+          }}>{h}</button>
+        ))}
+      </div>
+
+      {/* 追加ボタン */}
+      {!showForm&&!editId&&(
+        <button onClick={()=>setShowForm(true)} style={{padding:12,borderRadius:12,fontWeight:800,
+          fontSize:14,cursor:"pointer",background:`linear-gradient(135deg,${C.gold},#a07830)`,
+          color:"#000",border:"none",boxShadow:`0 4px 16px ${C.gold}40`}}>＋ 追加</button>
+      )}
+
+      {/* フォーム */}
+      {(showForm||editId)&&(
+        <div style={{...card({border:`1px solid ${C.gold}44`})}}>
+          <div style={{color:C.gold,fontWeight:700,marginBottom:12}}>{editId?"✏ 編集":"＋ 新規登録"}</div>
+          <div style={{display:"flex",flexDirection:"column",gap:8}}>
+            <input placeholder="顧客名*" value={form.name} onChange={e=>setForm({...form,name:e.target.value})} style={inp}/>
+            <div>
+              <label style={{color:C.txM,fontSize:11,display:"block",marginBottom:4}}>ステージ</label>
+              <div style={{display:"flex",gap:6,flexWrap:"wrap"}}>
+                {["見込み","OI","FF","PC"].map(s=>(
+                  <button key={s} onClick={()=>setForm({...form,stage:s})} style={{
+                    padding:"5px 14px",borderRadius:20,fontSize:12,fontWeight:700,cursor:"pointer",
+                    background:form.stage===s?sc[s]+"33":C.sf2,
+                    color:form.stage===s?sc[s]:C.txM,
+                    border:`1px solid ${form.stage===s?sc[s]+"55":C.bdr}`,
+                  }}>{s}</button>
+                ))}
+              </div>
+            </div>
+            <div>
+              <label style={{color:C.txM,fontSize:11,display:"block",marginBottom:4}}>期間感</label>
+              <div style={{display:"flex",gap:6}}>
+                {["短期","中期","長期"].map(h=>(
+                  <button key={h} onClick={()=>setForm({...form,horizon:h})} style={{
+                    flex:1,padding:"6px",borderRadius:10,fontSize:12,fontWeight:700,cursor:"pointer",
+                    background:form.horizon===h?hc[h]+"33":C.sf2,
+                    color:form.horizon===h?hc[h]:C.txM,
+                    border:`1px solid ${form.horizon===h?hc[h]+"55":C.bdr}`,
+                  }}>{h}</button>
+                ))}
+              </div>
+            </div>
+            <div style={{display:"flex",gap:8}}>
+              <select value={form.payment} onChange={e=>setForm({...form,payment:e.target.value})} style={{...sel,flex:1}}>
+                {PAYMENT_METHODS.map(m=><option key={m}>{m}</option>)}
+              </select>
+              <select value={form.product} onChange={e=>setForm({...form,product:e.target.value})} style={{...sel,flex:1}}>
+                {PRODUCTS.map(p=><option key={p}>{p}</option>)}
+              </select>
+            </div>
+            <div style={{display:"flex",alignItems:"center",gap:6}}>
+              <input type="number" placeholder="NAFYC（円）" value={form.nafyc}
+                onChange={e=>setForm({...form,nafyc:e.target.value})} style={{...inp,flex:1}}/>
+              <span style={{color:C.txM,fontSize:11,whiteSpace:"nowrap"}}>
+                FYC: ¥{fmt(fycCalc(+form.nafyc||0,form.payment))}</span>
+            </div>
+            <textarea placeholder="メモ" value={form.memo} rows={2}
+              onChange={e=>setForm({...form,memo:e.target.value})} style={{...inp,resize:"vertical"}}/>
+            <div style={{display:"flex",gap:8}}>
+              <button onClick={save} style={{flex:1,padding:10,borderRadius:10,cursor:"pointer",
+                background:C.greenD,border:`1px solid ${C.green}44`,color:C.green,fontWeight:700}}>保存</button>
+              <button onClick={()=>{setShowForm(false);setEditId(null);setForm(blank);}}
+                style={{flex:1,padding:10,borderRadius:10,cursor:"pointer",
+                background:C.sf2,border:`1px solid ${C.bdr}`,color:C.txM}}>キャンセル</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* リスト */}
+      {filtered.map(p=>{
+        const ef = fycCalc(+p.nafyc||0,p.payment);
+        const isYomikomi = p.stage==="見込み";
+        return(
+          <div key={p.id} style={{...card({padding:"12px 14px"}),
+            border:`1px solid ${isYomikomi?"#a78bfa55":(sc[p.stage]||C.gold)+"33"}`,
+            background:isYomikomi
+              ?`linear-gradient(145deg,#1e1a2e 0%,#160f20 100%)`
+              :`linear-gradient(145deg,${C.surface} 0%,${C.bg} 100%)`,
+          }}>
+            <div style={{display:"flex",justifyContent:"space-between",alignItems:"flex-start"}}>
+              <div style={{flex:1}}>
+                <div style={{display:"flex",alignItems:"center",gap:6,marginBottom:4,flexWrap:"wrap"}}>
+                  <span style={{color:C.tx,fontWeight:700,fontSize:15}}>{p.name}</span>
+                  <span style={{
+                    background:(sc[p.stage]||C.gold)+"33",color:sc[p.stage]||C.gold,
+                    borderRadius:6,padding:"2px 9px",fontSize:11,fontWeight:700}}>{p.stage}</span>
+                  {p.horizon&&(
+                    <span style={{
+                      background:(hc[p.horizon]||C.txM)+"33",color:hc[p.horizon]||C.txM,
+                      borderRadius:6,padding:"2px 9px",fontSize:10,fontWeight:700}}>{p.horizon}</span>
+                  )}
+                </div>
+                <div style={{color:C.txM,fontSize:12}}>{p.product} ／ {p.payment}</div>
+                {p.nafyc&&<div style={{color:C.txD,fontSize:12,marginTop:2}}>
+                  NAFYC ¥{fmt(+p.nafyc)} → FYC <span style={{color:C.green}}>¥{fmt(ef)}</span></div>}
+                {p.memo&&<div style={{color:C.txM,fontSize:11,marginTop:4,fontStyle:"italic"}}>{p.memo}</div>}
+              </div>
+              <div style={{display:"flex",gap:6,marginLeft:8}}>
+                <button onClick={()=>{
+                  setForm({name:p.name,stage:p.stage,product:p.product,payment:p.payment,
+                    nafyc:p.nafyc,memo:p.memo,horizon:p.horizon||"中期"});
+                  setEditId(p.id);setShowForm(false);
+                }} style={{padding:"4px 10px",borderRadius:7,fontSize:11,cursor:"pointer",
+                  background:C.goldD,border:`1px solid ${C.gold}44`,color:C.gold}}>編集</button>
+                <button onClick={()=>onUpdate(prospects.filter(x=>x.id!==p.id))}
+                  style={{padding:"4px 10px",borderRadius:7,fontSize:11,cursor:"pointer",
+                  background:C.redD,border:`1px solid ${C.red}44`,color:C.red}}>削除</button>
+              </div>
+            </div>
+          </div>
+        );
+      })}
+      {filtered.length===0&&<div style={{textAlign:"center",color:C.txM,padding:30}}>データなし</div>}
+    </div>
+  );
+}
+
+/* ══════════════════════════════════════
+   FYC入力（MDRT用）
+══════════════════════════════════════ */
+function FYCInputTab({mdrtFyc,onUpdate}){
+  const months=["1月","2月","3月","4月","5月","6月","7月","8月","9月","10月","11月","12月"];
+  const cur=new Date().getMonth();
+  const total=mdrtFyc.reduce((a,b)=>a+b,0);
+  return(
+    <div style={card({border:`1px solid ${C.blue}44`})}>
+      <SLabel icon="✏" text="月別FYC入力（MDRT用）" sub="※PPB用FYCとは独立した数値"/>
+      {mdrtFyc.map((v,i)=>(
+        <div key={i} style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:8}}>
+          <label style={{color:i===cur?C.gold:C.txM,fontSize:13,width:42,fontWeight:i===cur?700:400}}>
+            {months[i]}</label>
+          <div style={{display:"flex",alignItems:"center",gap:6}}>
+            <input type="number" value={v||""} placeholder="0"
+              onChange={e=>{const a=[...mdrtFyc];a[i]=+e.target.value||0;onUpdate(a);}}
+              style={{...inp,width:140,textAlign:"right",fontFamily:"'Courier New',monospace"}}/>
+            <span style={{color:C.txM,fontSize:11}}>円</span>
+          </div>
+        </div>
+      ))}
+      <div style={{display:"flex",justifyContent:"space-between",
+        borderTop:`1px solid ${C.bdr}`,paddingTop:10,marginTop:4}}>
+        <span style={{color:C.txD,fontSize:13}}>年間FYC合計</span>
+        <span style={{color:C.gold,fontSize:15,fontWeight:800,fontFamily:"'Courier New',monospace"}}>¥{fmt(total)}</span>
+      </div>
+    </div>
+  );
+}
+
+/* ══════════════════════════════════════
+   設定タブ
+══════════════════════════════════════ */
+function SettingsTab({settings,onUpdate}){
+  const [local,setLocal] = useState(settings);
+  const [ok,setOk]       = useState(false);
+
+  const save=()=>{ onUpdate(local); setOk(true); setTimeout(()=>setOk(false),2000); };
+
+  return(
+    <div style={{display:"flex",flexDirection:"column",gap:14}}>
+      <div style={{...card({border:`1px solid ${C.gold}44`})}}>
+        <SLabel icon="⚙" text="目標数値の設定" sub="変更後は「保存」ボタンを押してください"/>
+        {[
+          {key:"mdrtTarget",           label:"MDRT 2027 目標額（円）",      note:"FYC＋PPB＋別ボーナスの合計"},
+          {key:"shachoNafycTarget",    label:"社長杯 NAFYC目標（円）",      note:"年間NAFYC達成基準"},
+          {key:"shachoPersonTarget",   label:"社長杯 被保険者数目標（名）", note:"同一人＝1名カウント"},
+          {key:"currentMonthFycTarget",label:"当月FYC目標（円）",           note:"ダッシュボードの進捗バー基準"},
+        ].map(({key,label,note})=>(
+          <div key={key} style={{marginBottom:14}}>
+            <label style={{color:C.txD,fontSize:13,fontWeight:700,display:"block",marginBottom:2}}>{label}</label>
+            <div style={{color:C.txM,fontSize:10,marginBottom:6}}>{note}</div>
+            <div style={{display:"flex",alignItems:"center",gap:8}}>
+              <input type="number" value={local[key]||""}
+                onChange={e=>setLocal({...local,[key]:+e.target.value||0})}
+                style={{...inp,flex:1,textAlign:"right",fontFamily:"'Courier New',monospace",fontSize:16,fontWeight:700}}/>
+              <span style={{color:C.txM,fontSize:12,flexShrink:0}}>
+                {key==="shachoPersonTarget"?"名":"円"}</span>
+            </div>
+          </div>
+        ))}
+        <button onClick={save} style={{
+          width:"100%",padding:14,borderRadius:12,fontWeight:800,fontSize:15,cursor:"pointer",
+          background:ok?`linear-gradient(135deg,${C.green},#2a9e6a)`:`linear-gradient(135deg,${C.gold},#a07830)`,
+          color:ok?"#fff":"#000",border:"none",
+          boxShadow:`0 4px 16px ${ok?C.green:C.gold}44`,transition:"all .3s",
+        }}>{ok?"✓ 保存しました":"保存する"}</button>
+      </div>
+
+      <div style={card()}>
+        <SLabel icon="ℹ" text="保存について"/>
+        <div style={{color:C.txM,fontSize:12,lineHeight:2}}>
+          <div>✓ PPB・FYC・見込み客などは変更の瞬間に自動保存</div>
+          <div>✓ 目標数値はこの画面で「保存する」を押したとき</div>
+          <div style={{marginTop:6,color:C.txD,fontSize:11,padding:"8px 10px",
+            background:C.sf2,borderRadius:8,border:`1px solid ${C.bdr}`}}>
+            ⚠ データ保存はアーティファクトをPublishしてから有効になります。
+            右上の Share → Publish で専用URLを取得してください。
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/* ══════════════════════════════════════
+   ダッシュボード
+══════════════════════════════════════ */
+function Dashboard({mdrtFyc,ppbData,extraBonuses,shachoContracts,prospects,settings}){
+  const MT  = settings.mdrtTarget;
+  const NT  = settings.shachoNafycTarget;
+  const PT  = settings.shachoPersonTarget;
+  const CMT = settings.currentMonthFycTarget;
+
+  // 締め日15日：16日以降は翌月扱い
+  const today    = new Date();
+  const fycMonth = today.getDate() >= 16
+    ? (today.getMonth() + 1) % 12   // 翌月（12月→1月）
+    : today.getMonth();              // 当月
+  const fycLabel = `${fycMonth + 1}月`;
+
+  const fyc   = mdrtFyc.reduce((a,b)=>a+b,0);
+  const ppb   = QUARTER_CONFIG.map(c=>qResolve(ppbData[c.key])).reduce((a,b)=>a+b,0);
+  const extra = extraBonuses.reduce((a,b)=>a+b.amount,0);
+  const grand = fyc+ppb+extra;
+  const curFyc= mdrtFyc[fycMonth]||0;
+
+  const shachoAC      = shachoContracts.reduce((a,h)=>a+h.contracts.reduce((b,c)=>b+c.ac,0),0);
+  const shachoPersons = shachoContracts.length;
+
+  return(
+    <div style={{display:"flex",flexDirection:"column",gap:14}}>
+      <div style={{background:`linear-gradient(135deg,#16192a 0%,#0c0e14 100%)`,
+        border:`1px solid ${C.gold}33`,borderRadius:20,padding:"22px 18px",
+        position:"relative",overflow:"hidden"}}>
+        <div style={{position:"absolute",top:-30,right:-30,width:150,height:150,
+          background:`radial-gradient(circle,${C.gold}12 0%,transparent 70%)`}}/>
+        <div style={{color:C.txM,fontSize:9,letterSpacing:3}}>INSURANCE SALES</div>
+        <div style={{color:C.gold,fontSize:10,letterSpacing:2,marginBottom:12}}>
+          {new Date().toLocaleDateString("ja-JP",{year:"numeric",month:"long",day:"numeric"})}</div>
+        <div style={{color:C.tx,fontSize:13,marginBottom:4}}>MDRT 2027 達成率</div>
+        <div style={{color:C.gold,fontSize:44,fontWeight:900,fontFamily:"'Courier New',monospace",lineHeight:1}}>
+          {pct(grand,MT)}<span style={{fontSize:22}}>%</span></div>
+        <div style={{color:C.txM,fontSize:12,marginTop:4}}>¥{fmt(grand)} / ¥{fmt(MT)}</div>
+        <div style={{marginTop:12}}><Bar value={grand} max={MT} h={6}/></div>
+      </div>
+
+      <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:10}}>
+        {[
+          {label:"PPB年間予測",value:`¥${fmt(ppb)}`,color:C.gold},
+          {label:"社長杯 NAFYC(AC)",value:`¥${fmt(shachoAC)}`,color:C.blue},
+          {label:`${fycLabel} FYC`,value:`¥${fmt(curFyc)}`,color:C.green},
+          {label:"見込み客（商談中）",value:`${prospects.filter(p=>p.stage!=="見込み").length}名`,color:C.amber},
+        ].map(({label,value,color})=>(
+          <div key={label} style={{...card({padding:"12px 14px"})}}>
+            <div style={{color:C.txM,fontSize:10,marginBottom:4}}>{label}</div>
+            <div style={{color,fontSize:16,fontWeight:800,fontFamily:"'Courier New',monospace"}}>{value}</div>
+          </div>
+        ))}
+      </div>
+
+      <div style={card()}>
+        <div style={{display:"flex",justifyContent:"space-between",marginBottom:8}}>
+          <span style={{color:C.txD,fontSize:13,fontWeight:700}}>{fycLabel} FYC目標（¥{fmt(CMT)}）</span>
+          <span style={{color:C.red,fontSize:13,fontWeight:700}}>残り ¥{fmt(Math.max(0,CMT-curFyc))}</span>
+        </div>
+        <Bar value={curFyc} max={CMT} color={C.green} h={10}/>
+        <div style={{color:C.txM,fontSize:11,marginTop:5,textAlign:"right"}}>{pct(curFyc,CMT)}% 達成</div>
+      </div>
+
+      <div style={card()}>
+        <SLabel icon="🏆" text="社長杯進捗" sub="2026/3/16〜2027/3/15"/>
+        <div style={{display:"flex",justifyContent:"space-around"}}>
+          <Ring value={shachoAC} max={NT} label="NAFYC" color={C.gold}
+            sub={`¥${fmt(shachoAC)} / ${Math.round(NT/10000)}万`}/>
+          <Ring value={shachoPersons} max={PT} label="被保険者" color={C.blue}
+            sub={`${shachoPersons} / ${PT}名`}/>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/* ══════════════════════════════════════
+   メインアプリ
+══════════════════════════════════════ */
+const TABS=[
+  {id:"dashboard",label:"概要",   icon:"◈"},
+  {id:"ppb",      label:"PPB",    icon:"◎"},
+  {id:"mdrt",     label:"MDRT",   icon:"▲"},
+  {id:"shacho",   label:"社長杯", icon:"🏆"},
+  {id:"process",  label:"プロセス",icon:"▷"},
+  {id:"prospects",label:"見込み", icon:"◉"},
+  {id:"settings", label:"設定",   icon:"⚙"},
+];
+
+function App(){
+  const [tab,setTab]             = useState("dashboard");
+  const [loaded,setLoaded]       = useState(false);
+  const [saved,setSaved]         = useState(false);
+  const [settings,setSettings]         = useState(DEFAULT_SETTINGS);
+  const [ppbData,setPpbData]           = useState(INIT_PPB);
+  const [mdrtFyc,setMdrtFyc]           = useState(INIT_MDRT_FYC);
+  const [extra,setExtra]               = useState([]);
+  const [shachoContracts,setShacho]    = useState([]);
+  const [process,setProcess]           = useState({oi:0,ff:0,pc:0,contracts:0});
+  const [prospects,setProspects]       = useState([]);
+
+  useEffect(()=>{
+    (()=>{
+      for(const [k,s] of [
+        ["settings",setSettings],["ppbData",setPpbData],["mdrtFyc",setMdrtFyc],
+        ["extra",setExtra],["shachoContracts",setShacho],["process",setProcess],["prospects",setProspects],
+      ]){
+        try{ const r=localStorage.getItem(k); if(r) s(JSON.parse(r)); }catch{}
+      }
+      setLoaded(true);
+  },[]);
+
+  const persist = useCallback((key,value)=>{
+    try{ localStorage.setItem(key,JSON.stringify(value)); }catch{}
+    setSaved(true); setTimeout(()=>setSaved(false),1200);
+  },[]);
+
+  const up = (setter,key) => v=>{ setter(v); persist(key,v); };
+
+  if(!loaded) return(
+    <div style={{background:C.bg,minHeight:"100vh",display:"flex",alignItems:"center",justifyContent:"center"}}>
+      <div style={{color:C.gold,fontSize:18,letterSpacing:2}}>Loading...</div>
+    </div>
+  );
+
+  return(
+    <div style={{background:C.bg,minHeight:"100vh",maxWidth:480,margin:"0 auto",
+      fontFamily:"'Noto Sans JP','Hiragino Sans',sans-serif",paddingBottom:90,color:C.tx}}>
+
+      <div style={{background:`linear-gradient(180deg,${C.surface} 0%,${C.bg}00 100%)`,
+        borderBottom:`1px solid ${C.bdr}`,padding:"14px 18px 10px",
+        position:"sticky",top:0,zIndex:100,backdropFilter:"blur(12px)",
+        display:"flex",justifyContent:"space-between",alignItems:"center"}}>
+        <div>
+          <div style={{color:C.gold,fontSize:9,letterSpacing:3,fontWeight:700}}>LIFE INSURANCE</div>
+          <div style={{color:C.tx,fontSize:17,fontWeight:900,letterSpacing:.5}}>Sales Dashboard</div>
+        </div>
+        {saved&&<div style={{background:C.greenD,border:`1px solid ${C.green}44`,
+          color:C.green,fontSize:10,padding:"3px 10px",borderRadius:20}}>Saved ✓</div>}
+      </div>
+
+      <div style={{padding:"14px 14px 0"}}>
+        {tab==="dashboard" &&<Dashboard  mdrtFyc={mdrtFyc} ppbData={ppbData} extraBonuses={extra} shachoContracts={shachoContracts} prospects={prospects} settings={settings}/>}
+        {tab==="ppb"       &&<PPBTab     ppbData={ppbData}  onUpdate={up(setPpbData,"ppbData")}/>}
+        {tab==="mdrt"      &&<MDRTTab    mdrtFyc={mdrtFyc}  ppbData={ppbData} extraBonuses={extra} onUpdateExtra={up(setExtra,"extra")} onUpdateFyc={up(setMdrtFyc,"mdrtFyc")} settings={settings}/>}
+        {tab==="shacho"    &&<ShachoTab  shachoContracts={shachoContracts} onUpdate={up(setShacho,"shachoContracts")} settings={settings}/>}
+        {tab==="process"   &&<ProcessTab process={process}  onUpdate={up(setProcess,"process")}/>}
+        {tab==="prospects" &&<ProspectTab prospects={prospects} onUpdate={up(setProspects,"prospects")}/>}
+        {tab==="settings"  &&<SettingsTab settings={settings} onUpdate={up(setSettings,"settings")}/>}
+      </div>
+
+      <div style={{position:"fixed",bottom:0,left:"50%",transform:"translateX(-50%)",
+        width:"100%",maxWidth:480,
+        background:`linear-gradient(180deg,${C.surface}ee,${C.bg}ff)`,
+        borderTop:`1px solid ${C.bdr}`,backdropFilter:"blur(16px)",
+        display:"flex",padding:"6px 0 12px",overflowX:"auto"}}>
+        {TABS.map(t=>(
+          <button key={t.id} onClick={()=>setTab(t.id)} style={{
+            flex:1,minWidth:46,display:"flex",flexDirection:"column",alignItems:"center",gap:2,
+            background:"none",border:"none",cursor:"pointer",padding:"3px 0"}}>
+            <span style={{fontSize:14,color:tab===t.id?C.gold:C.txM,
+              filter:tab===t.id?`drop-shadow(0 0 5px ${C.gold})`:"none",
+              transition:"all .2s"}}>{t.icon}</span>
+            <span style={{fontSize:7,fontWeight:tab===t.id?700:400,
+              color:tab===t.id?C.gold:C.txM}}>{t.label}</span>
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+    ReactDOM.createRoot(document.getElementById('root')).render(<App/>);
+  </script>
+</body>
+</html>
